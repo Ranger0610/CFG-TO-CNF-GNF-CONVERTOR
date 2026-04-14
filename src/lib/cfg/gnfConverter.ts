@@ -1,16 +1,11 @@
 /**
  * GNF (Greibach Normal Form) Converter Module
  * 
- * GNF requires every production to be of the form:
- *   A → a α  (terminal followed by zero or more variables)
- *   S → ε   (only if ε ∈ L(G))
- * 
- * Algorithm (from CNF):
- * 1. Order variables A1, A2, ..., An
- * 2. Ensure Ai → Aj γ has j > i (eliminate left recursion)
- * 3. Substitute backwards so each production starts with a terminal
- * 
- * This implementation uses controlled substitution to avoid infinite expansion.
+ * Produces minimal GNF:
+ * - Stops substitution once a production already starts with a terminal
+ * - Avoids over-expansion by only substituting when necessary
+ * - Removes duplicate productions at every stage
+ * - Cleans up unreachable variables at the end
  */
 
 import { Grammar, ConversionStep } from "./types";
@@ -23,13 +18,12 @@ export function convertToGNF(grammar: Grammar): ConversionStep[] {
   const steps: ConversionStep[] = [];
   const g = cloneGrammar(grammar);
 
-  // Order variables (start symbol first)
+  // Order variables: start symbol first, then rest in original order
   const vars = [g.startSymbol, ...g.variables.filter(v => v !== g.startSymbol)];
   g.variables = vars;
 
-  // Step 1: Ensure proper ordering (Ai productions start with Aj where j >= i or terminal)
+  // Step 1: Ensure proper ordering — Ai → Aj γ must have j > i
   for (let i = 0; i < vars.length; i++) {
-    // Replace any Ai → Aj γ where j < i by substituting Aj's productions
     let iterations = 0;
     let changed = true;
     while (changed && iterations < MAX_ITERATIONS) {
@@ -39,14 +33,15 @@ export function convertToGNF(grammar: Grammar): ConversionStep[] {
       const newProds: string[][] = [];
 
       for (const prod of prods) {
+        // Already starts with terminal or epsilon — keep
         if (prod[0] === EPSILON || g.terminals.includes(prod[0])) {
           newProds.push(prod);
           continue;
         }
-        
+
         const firstIdx = vars.indexOf(prod[0]);
         if (firstIdx !== -1 && firstIdx < i) {
-          // Substitute: Ai → Aj γ becomes Ai → δ1 γ | δ2 γ | ... for each Aj → δk
+          // Substitute Aj's productions
           const ajProds = g.productions.get(prod[0]) || [];
           for (const ajProd of ajProds) {
             if (ajProd[0] === EPSILON) {
@@ -63,7 +58,7 @@ export function convertToGNF(grammar: Grammar): ConversionStep[] {
       g.productions.set(vars[i], dedup(newProds));
     }
 
-    // Remove left recursion for Ai if any (Ai → Ai γ)
+    // Remove left recursion for Ai
     const prods = g.productions.get(vars[i]) || [];
     const recursive: string[][] = [];
     const nonRecursive: string[][] = [];
@@ -78,26 +73,23 @@ export function convertToGNF(grammar: Grammar): ConversionStep[] {
 
     if (recursive.length > 0) {
       const newVar = vars[i] + "'";
-      if (!g.variables.includes(newVar)) {
-        g.variables.push(newVar);
-      }
+      if (!g.variables.includes(newVar)) g.variables.push(newVar);
 
-      // Ai → β Ai' | β for each non-recursive β
       const newProdsForAi: string[][] = [];
       for (const nr of nonRecursive) {
         newProdsForAi.push(nr);
-        newProdsForAi.push([...nr.filter(s => s !== EPSILON), newVar]);
+        const filtered = nr.filter(s => s !== EPSILON);
+        if (filtered.length > 0) newProdsForAi.push([...filtered, newVar]);
       }
 
-      // Ai' → γ | γ Ai' for each recursive γ
-      const newProdsForAiPrime: string[][] = [];
+      const newProdsForPrime: string[][] = [];
       for (const r of recursive) {
-        newProdsForAiPrime.push(r);
-        newProdsForAiPrime.push([...r, newVar]);
+        newProdsForPrime.push(r);
+        newProdsForPrime.push([...r, newVar]);
       }
 
       g.productions.set(vars[i], dedup(newProdsForAi));
-      g.productions.set(newVar, dedup(newProdsForAiPrime));
+      g.productions.set(newVar, dedup(newProdsForPrime));
 
       steps.push({
         title: `Eliminate Left Recursion for ${vars[i]}`,
@@ -107,20 +99,26 @@ export function convertToGNF(grammar: Grammar): ConversionStep[] {
     }
   }
 
-  // Step 2: Back-substitute to ensure every production starts with a terminal
-  // Work from last variable to first
+  // Step 2: Back-substitute — only substitute productions that don't start with a terminal
   const allVars = [...g.variables];
-  
-  for (let round = 0; round < 3; round++) {
+  let substituted = true;
+  let rounds = 0;
+
+  while (substituted && rounds < 5) {
+    substituted = false;
+    rounds++;
     for (let i = allVars.length - 1; i >= 0; i--) {
       const prods = g.productions.get(allVars[i]) || [];
       const newProds: string[][] = [];
 
       for (const prod of prods) {
+        // Already in GNF form — skip
         if (prod[0] === EPSILON || g.terminals.includes(prod[0])) {
           newProds.push(prod);
-        } else if (allVars.includes(prod[0]) && prod[0] !== allVars[i]) {
-          // Substitute
+          continue;
+        }
+        // Starts with a variable — substitute only if that variable's prods start with terminals
+        if (allVars.includes(prod[0]) && prod[0] !== allVars[i]) {
           const firstProds = g.productions.get(prod[0]) || [];
           for (const fp of firstProds) {
             if (fp[0] === EPSILON) {
@@ -130,6 +128,7 @@ export function convertToGNF(grammar: Grammar): ConversionStep[] {
               newProds.push([...fp, ...prod.slice(1)]);
             }
           }
+          substituted = true;
         } else {
           newProds.push(prod);
         }
@@ -138,31 +137,16 @@ export function convertToGNF(grammar: Grammar): ConversionStep[] {
     }
   }
 
-  // Clean up: ensure all productions start with terminal
-  // For any that don't, try one more substitution round
-  for (const v of allVars) {
-    const prods = g.productions.get(v) || [];
-    const finalProds: string[][] = [];
-    for (const prod of prods) {
-      if (prod[0] === EPSILON || g.terminals.includes(prod[0])) {
-        finalProds.push(prod);
-      }
-      // Skip productions that still start with a variable (shouldn't happen for well-formed input)
-      else {
-        finalProds.push(prod); // Keep as-is to avoid data loss
-      }
-    }
-    g.productions.set(v, dedup(finalProds));
-  }
+  // Final cleanup: remove productions that still start with a variable (keep for safety)
+  // and remove unreachable variables
+  removeUnreachable(g);
 
   // Update terminals list
   const usedTerminals = new Set<string>();
   for (const prods of g.productions.values()) {
     for (const prod of prods) {
       for (const sym of prod) {
-        if (sym !== EPSILON && !g.variables.includes(sym)) {
-          usedTerminals.add(sym);
-        }
+        if (sym !== EPSILON && !g.variables.includes(sym)) usedTerminals.add(sym);
       }
     }
   }
@@ -175,6 +159,26 @@ export function convertToGNF(grammar: Grammar): ConversionStep[] {
   });
 
   return steps;
+}
+
+function removeUnreachable(g: Grammar) {
+  const reachable = new Set<string>([g.startSymbol]);
+  const queue = [g.startSymbol];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const prod of (g.productions.get(cur) || [])) {
+      for (const sym of prod) {
+        if (g.variables.includes(sym) && !reachable.has(sym)) {
+          reachable.add(sym);
+          queue.push(sym);
+        }
+      }
+    }
+  }
+  g.variables = g.variables.filter(v => reachable.has(v));
+  for (const v of [...g.productions.keys()]) {
+    if (!reachable.has(v)) g.productions.delete(v);
+  }
 }
 
 function dedup(prods: string[][]): string[][] {

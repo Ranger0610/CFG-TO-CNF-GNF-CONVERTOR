@@ -1,15 +1,9 @@
 /**
  * Useless Symbol Removal Module
  * 
- * A symbol is useless if it's:
- * 1. Non-generating: cannot derive any terminal string
- * 2. Unreachable: cannot be reached from the start symbol
- * 
- * Algorithm:
- * Phase 1: Remove non-generating symbols
- * Phase 2: Remove unreachable symbols
- * 
- * Why needed: Useless symbols add clutter and can cause issues in CNF/GNF conversion.
+ * Phase 1: Remove non-generating symbols (can't derive terminal strings)
+ * Phase 2: Remove unreachable symbols (can't be reached from start)
+ * Also removes duplicate productions throughout.
  */
 
 import { Grammar, ConversionStep } from "./types";
@@ -42,16 +36,15 @@ export function removeUselessSymbols(grammar: Grammar): ConversionStep[] {
   }
 
   const nonGenerating = g.variables.filter(v => !generating.has(v));
-  
+
   if (nonGenerating.length > 0) {
-    // Remove non-generating variables and their productions
     g.variables = g.variables.filter(v => generating.has(v));
     const newProds = new Map<string, string[][]>();
     for (const v of g.variables) {
       const prods = (g.productions.get(v) || []).filter(
         p => p.every(s => generating.has(s))
       );
-      if (prods.length > 0) newProds.set(v, prods);
+      if (prods.length > 0) newProds.set(v, dedup(prods));
     }
     g.productions = newProds;
 
@@ -71,11 +64,10 @@ export function removeUselessSymbols(grammar: Grammar): ConversionStep[] {
     const prods = g.productions.get(current) || [];
     for (const prod of prods) {
       for (const sym of prod) {
-        if (!reachable.has(sym) && g.variables.includes(sym)) {
+        if (!reachable.has(sym)) {
           reachable.add(sym);
-          queue.push(sym);
+          if (g.variables.includes(sym)) queue.push(sym);
         }
-        if (!reachable.has(sym)) reachable.add(sym);
       }
     }
   }
@@ -84,9 +76,7 @@ export function removeUselessSymbols(grammar: Grammar): ConversionStep[] {
 
   if (unreachable.length > 0) {
     g.variables = g.variables.filter(v => reachable.has(v));
-    for (const v of unreachable) {
-      g.productions.delete(v);
-    }
+    for (const v of unreachable) g.productions.delete(v);
     g.terminals = g.terminals.filter(t => reachable.has(t));
 
     steps.push({
@@ -105,4 +95,14 @@ export function removeUselessSymbols(grammar: Grammar): ConversionStep[] {
   }
 
   return steps;
+}
+
+function dedup(prods: string[][]): string[][] {
+  const seen = new Set<string>();
+  return prods.filter(p => {
+    const key = p.join(",");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }

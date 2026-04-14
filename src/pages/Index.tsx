@@ -182,7 +182,7 @@ const Index = () => {
 
       <footer className="border-t border-border bg-card mt-12">
         <div className="container mx-auto px-4 py-4 text-center text-sm text-muted-foreground">
-          Theory of Computation — CFG to CNF/GNF Converter | Academic Project
+          Theory of Computation — CFG to CNF/GNF Converter
         </div>
       </footer>
     </div>

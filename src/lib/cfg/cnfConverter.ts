@@ -1,14 +1,12 @@
 /**
  * CNF (Chomsky Normal Form) Converter Module
  * 
- * CNF requires every production to be of the form:
- *   A → BC  (two variables)
- *   A → a   (single terminal)
- *   S → ε   (only if ε ∈ L(G), and S doesn't appear on RHS)
- * 
- * Algorithm (after epsilon/unit/useless removal):
- * 1. Replace terminals in mixed productions with new variables (e.g., Ta for 'a')
- * 2. Break productions with >2 symbols into chains of binary productions
+ * Produces minimal CNF:
+ * - Only introduces terminal variables when actually needed (mixed productions)
+ * - Reuses existing single-terminal productions instead of creating new variables
+ * - Breaks long productions into minimal binary chains
+ * - Deduplicates all productions
+ * - Removes unreachable variables at the end
  */
 
 import { Grammar, ConversionStep } from "./types";
@@ -19,57 +17,71 @@ const EPSILON = "ε";
 export function convertToCNF(grammar: Grammar): ConversionStep[] {
   const steps: ConversionStep[] = [];
   const g = cloneGrammar(grammar);
-  
+
   // Step 1: Replace terminals in productions of length >= 2
-  const terminalVarMap = new Map<string, string>(); // terminal -> new variable name
+  const terminalVarMap = new Map<string, string>();
   let varCounter = 1;
+
+  // Check if any existing variable already serves as a terminal alias (V -> a only)
+  for (const v of g.variables) {
+    const prods = g.productions.get(v) || [];
+    if (prods.length === 1 && prods[0].length === 1 && g.terminals.includes(prods[0][0])) {
+      const t = prods[0][0];
+      if (!terminalVarMap.has(t)) {
+        terminalVarMap.set(t, v);
+      }
+    }
+  }
 
   function getTerminalVar(terminal: string): string {
     if (terminalVarMap.has(terminal)) return terminalVarMap.get(terminal)!;
-    let finalName = `T${varCounter++}`;
-    while (g.variables.includes(finalName)) {
-      finalName = `T${varCounter++}`;
-    }
-    terminalVarMap.set(terminal, finalName);
-    g.variables.push(finalName);
-    g.productions.set(finalName, [[terminal]]);
-    return finalName;
+    let name = `T${varCounter++}`;
+    while (g.variables.includes(name)) name = `T${varCounter++}`;
+    terminalVarMap.set(terminal, name);
+    g.variables.push(name);
+    g.productions.set(name, [[terminal]]);
+    return name;
   }
 
+  let needsTermStep = false;
   for (const v of [...g.variables]) {
     const prods = g.productions.get(v) || [];
     const newProds: string[][] = [];
-
     for (const prod of prods) {
-      if (prod.length === 1) {
-        newProds.push(prod); // A → a or A → ε is fine
+      if (prod.length <= 1) {
+        newProds.push(prod);
         continue;
       }
-
-      // Replace terminals with terminal variables
+      // Only replace terminals in productions with 2+ symbols
+      let changed = false;
       const replaced = prod.map(sym => {
-        if (g.terminals.includes(sym)) return getTerminalVar(sym);
+        if (g.terminals.includes(sym)) { changed = true; return getTerminalVar(sym); }
         return sym;
       });
+      if (changed) needsTermStep = true;
       newProds.push(replaced);
     }
-    g.productions.set(v, newProds);
+    g.productions.set(v, dedup(newProds));
   }
 
-  if (terminalVarMap.size > 0) {
+  if (needsTermStep) {
     const mappings = Array.from(terminalVarMap.entries())
+      .filter(([, v]) => v.startsWith("T"))
       .map(([t, v]) => `${v} → ${t}`)
       .join(", ");
-    steps.push({
-      title: "Replace Terminals in Mixed Productions",
-      description: `Introduced new variables for terminals: ${mappings}`,
-      grammar: cloneGrammar(g),
-    });
+    if (mappings) {
+      steps.push({
+        title: "Replace Terminals in Mixed Productions",
+        description: `Introduced new variables for terminals: ${mappings}`,
+        grammar: cloneGrammar(g),
+      });
+    }
   }
 
-  // Step 2: Break long productions into binary
+  // Step 2: Break long productions into binary chains
   let chainCounter = 1;
   const originalVars = [...g.variables];
+  let needsBreakStep = false;
 
   for (const v of originalVars) {
     const prods = g.productions.get(v) || [];
@@ -80,45 +92,82 @@ export function convertToCNF(grammar: Grammar): ConversionStep[] {
         newProds.push(prod);
         continue;
       }
+      needsBreakStep = true;
 
-      // Break A → B1 B2 B3 ... Bn into chain
-      let current = v;
-      const symbols = [...prod];
-      
-      const chainProds: { variable: string; production: string[] }[] = [];
-      
-      for (let i = 0; i < symbols.length - 2; i++) {
+      // Break A → B1 B2 ... Bn into binary chain
+      let current = prod;
+      const firstPair = [current[0]];
+      let remainder = current.slice(1);
+
+      // Build chain from right: last pair stays, rest get new vars
+      let rightVar: string | null = null;
+      // We need (n-2) new variables for n symbols
+      const pairs: { newVar: string; left: string }[] = [];
+
+      // Work from the end
+      for (let i = current.length - 2; i >= 1; i--) {
         const newVar = `D${chainCounter++}`;
         g.variables.push(newVar);
-        
-        if (i === 0) {
-          chainProds.push({ variable: current, production: [symbols[i], newVar] });
+        if (rightVar === null) {
+          g.productions.set(newVar, [[current[i], current[i + 1]]]);
         } else {
-          chainProds.push({ variable: current, production: [symbols[i], newVar] });
+          g.productions.set(newVar, [[current[i], rightVar]]);
         }
-        current = newVar;
+        rightVar = newVar;
       }
-      
-      // Last two symbols
-      g.productions.set(current, [[symbols[symbols.length - 2], symbols[symbols.length - 1]]]);
-
-      if (chainProds.length > 0) {
-        // First one replaces original
-        newProds.push(chainProds[0].production);
-        // Rest are new variables
-        for (let i = 1; i < chainProds.length; i++) {
-          g.productions.set(chainProds[i].variable, [chainProds[i].production]);
-        }
-      }
+      newProds.push([current[0], rightVar!]);
     }
-    g.productions.set(v, newProds);
+    g.productions.set(v, dedup(newProds));
   }
+
+  // Clean up: remove unreachable variables
+  removeUnreachable(g);
 
   steps.push({
     title: "Convert to Chomsky Normal Form",
-    description: "All productions are now in CNF form: A → BC or A → a.",
+    description: "All productions are now in CNF: A → BC or A → a.",
     grammar: cloneGrammar(g),
   });
 
   return steps;
+}
+
+function removeUnreachable(g: Grammar) {
+  const reachable = new Set<string>([g.startSymbol]);
+  const queue = [g.startSymbol];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const prod of (g.productions.get(cur) || [])) {
+      for (const sym of prod) {
+        if (g.variables.includes(sym) && !reachable.has(sym)) {
+          reachable.add(sym);
+          queue.push(sym);
+        }
+      }
+    }
+  }
+  g.variables = g.variables.filter(v => reachable.has(v));
+  for (const v of [...g.productions.keys()]) {
+    if (!reachable.has(v)) g.productions.delete(v);
+  }
+  // Update terminals
+  const usedTerminals = new Set<string>();
+  for (const prods of g.productions.values()) {
+    for (const prod of prods) {
+      for (const sym of prod) {
+        if (sym !== EPSILON && !g.variables.includes(sym)) usedTerminals.add(sym);
+      }
+    }
+  }
+  g.terminals = Array.from(usedTerminals);
+}
+
+function dedup(prods: string[][]): string[][] {
+  const seen = new Set<string>();
+  return prods.filter(p => {
+    const key = p.join(",");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
